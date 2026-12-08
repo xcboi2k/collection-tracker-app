@@ -5,6 +5,8 @@ import { showToast } from '@/utils/showToast'
 import { supabase } from '@/utils/supabase'
 import { cleanAuthError } from '@/utils/errors/cleanError'
 import UserStore from '@/stores/UserStore'
+import { saveLocalUser } from '@/backend/services/localUserService'
+import { migrateSupabaseData } from '@/backend/services/supabaseMigrationService'
 
 export default function useLoginUser() {
     const startLoading = LoaderStore((state) => state.startLoading)
@@ -30,10 +32,27 @@ export default function useLoginUser() {
                     `Failed to login user in ${values.email}. ${cleanAuthError(error)}`
                 )
             } else {
-                showToast('success', 'Success', 'Successfully logged in')
-                stopLoading()
-                setUser(data.user.user_metadata)
-                setLoggedIn()
+                // 1. Save user locally
+                await saveLocalUser({
+                    id: data.user.id,
+                    email: data.user.email!,
+                    displayName:
+                    data.user.user_metadata?.display_name ?? null,
+                });
+            
+                // 2. Migrate existing Supabase data
+                await migrateSupabaseData(data.user.id);
+            
+                // 3. Update authentication state
+                setUser(data.user.user_metadata);
+                setLoggedIn();
+            
+                // 4. Show success
+                showToast(
+                    'success',
+                    'Success',
+                    'Successfully logged in'
+                );
             }
         } catch (error) {
             //setting state of user feedback stores to initialize user feedback components
