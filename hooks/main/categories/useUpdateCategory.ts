@@ -1,51 +1,58 @@
-import { useEffect, useState } from 'react'
-import * as Sentry from '@sentry/react-native'
 
-import { supabase } from '@/utils/supabase'
-import { showToast } from '@/utils/showToast'
-import { cleanAuthError } from '@/utils/errors/cleanError'
-import UserStore from '@/stores/UserStore'
-import LoaderStore from '@/stores/LoaderStore'
+import * as Sentry from '@sentry/react-native';
+
+import { updateCategory } from '@/backend/database/repositories/categoryRepository';
+import { showToast } from '@/utils/showToast';
+import UserStore from '@/stores/UserStore';
+import LoaderStore from '@/stores/LoaderStore';
 
 export default function useUpdateCategory() {
-    const user = UserStore((state) => state.user)
-    const stopLoading = LoaderStore((state) => state.stopLoading)
+    const user = UserStore((state) => state.user);
+    const stopLoading = LoaderStore((state) => state.stopLoading);
 
-    const updateCategory = async (id, values, resetForm, goToNextScreen) => {
+    const updateCategoryItem = async (id, values, resetForm, goToNextScreen) => {
         try {
-            const { data, error } = await supabase
-                .from('categories')
-                .update({
-                    category_name: values.categoryName,
-                    category_icon: values.categoryIcon,
-                    category_color: values.categoryColor,
-                })
-                .eq('id', id)
-
-            console.log('update category response:', data)
-            console.log('update category error:', error)
-            if (error) {
-                stopLoading()
-                showToast('error', 'Error', 'Failed to update category')
-                Sentry.captureException(
-                    `Failed to update category in ${user.email}. ${cleanAuthError(error)}`
-                )
-            } else {
-                resetForm()
-                stopLoading()
-                showToast('success', 'Success', 'Successfully updated category')
-                goToNextScreen()
+            if (!user?.id) {
+                throw new Error('Authenticated user ID is unavailable.');
             }
-        } catch (error) {
-            //setting state of user feedback stores to initialize user feedback components
-            stopLoading()
-            await new Promise((resolve) => setTimeout(resolve, 100))
-            showToast('error', 'Error', `Service not available right now.`)
-            Sentry.captureException(
-                `Failed to update category in ${user.email}. Service not available right now. ${error}`
-            )
-        }
-    }
 
-    return { updateCategory }
+            await updateCategory(user.id, id, {
+                category_name: values.categoryName,
+                category_icon: values.categoryIcon,
+                category_color: values.categoryColor,
+            });
+
+            resetForm();
+
+            showToast(
+                'success',
+                'Success',
+                'Successfully updated category'
+            );
+
+            goToNextScreen();
+        } catch (error) {
+            console.error('Update category error:', error);
+
+            await new Promise((resolve) => setTimeout(resolve, 100));
+
+            showToast(
+                'error',
+                'Error',
+                'Failed to update category'
+            );
+
+            Sentry.captureException(error, {
+                extra: {
+                    userEmail: user?.email,
+                    categoryId: id,
+                    action: 'update_category',
+                },
+            });
+        } finally {
+            stopLoading();
+        }
+    };
+
+    return { updateCategory: updateCategoryItem };
 }
