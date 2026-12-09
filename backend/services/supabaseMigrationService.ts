@@ -2,19 +2,23 @@
 import { supabase } from "@/utils/supabase";
 import { dbPromise } from "../database";
 
+type SupabaseRow = Record<string, any>;
+
 const PAGE_SIZE = 500;
 
-async function fetchAll<T>(
+async function fetchAll(
   table: string,
   userId?: string
-): Promise<T[]> {
-  const records: T[] = [];
+): Promise<SupabaseRow[]> {
+  const records: SupabaseRow[] = [];
+  let from = 0;
 
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    let query = supabase
+  while (true) {
+    let query = (supabase as any)
       .from(table)
       .select('*')
-      .range(offset, offset + PAGE_SIZE - 1);
+      .order('id', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
 
     if (userId) {
       query = query.eq('user_id', userId);
@@ -24,9 +28,11 @@ async function fetchAll<T>(
 
     if (error) throw error;
 
-    records.push(...((data ?? []) as T[]));
+    records.push(...(data ?? []));
 
     if (!data || data.length < PAGE_SIZE) break;
+
+    from += PAGE_SIZE;
   }
 
   return records;
@@ -35,54 +41,49 @@ async function fetchAll<T>(
 export async function migrateSupabaseData(userId: string) {
   const db = await dbPromise;
 
-  // Verify local account
-  const localUser = await db.getFirstAsync(
+  // Ensure the local user exists first.
+  const localUser = await db.getFirstAsync<{ id: string }>(
     'SELECT id FROM local_users WHERE id = ?',
     [userId]
   );
 
   if (!localUser) {
-    throw new Error('Local user must be initialized first.');
+    throw new Error('Local user must be saved before migration.');
   }
 
-  // Check initial migration status
+  // Prevent repeating the initial migration.
   const metadata = await db.getFirstAsync<{
     initial_migration_completed: number;
   }>(
-    `SELECT initial_migration_completed
-     FROM sync_metadata
-     WHERE user_id = ?`,
+    'SELECT initial_migration_completed FROM sync_metadata WHERE user_id = ?',
     [userId]
   );
 
   if (metadata?.initial_migration_completed === 1) {
-    return { migrated: false };
+    return;
   }
 
-  // Fetch existing Supabase data
+  // Fetch remote data before starting the local transaction.
   const [
     predefinedCategories,
     customCategories,
     collectionItems,
-    wishlistItems
+    wishlistItems,
   ] = await Promise.all([
     fetchAll('pre_made_categories'),
     fetchAll('categories', userId),
     fetchAll('collection_items', userId),
-    fetchAll('wishlist_items', userId)
+    fetchAll('wishlist_items', userId),
   ]);
 
-  const now = new Date().toISOString();
-
-  // Save everything locally
   await db.withTransactionAsync(async () => {
-    // Predefined categories
-    for (const category of predefinedCategories as any[]) {
+    // 1. Predefined categories
+    for (const category of predefinedCategories) {
       await db.runAsync(
         `INSERT INTO categories (
           id, user_id, category_name, category_icon,
-          category_color, source_pre_made_id,
-          origin, created_at, updated_at, sync_status
+          category_color, source_pre_made_id, origin,
+          created_at, updated_at, sync_status
         )
         VALUES (?, NULL, ?, ?, ?, NULL, 'predefined', ?, ?, 'synced')
         ON CONFLICT(id) DO UPDATE SET
@@ -95,49 +96,49 @@ export async function migrateSupabaseData(userId: string) {
           category.category_name,
           category.category_icon,
           category.category_color,
-          category.created_at ?? now,
-          category.created_at ?? now
+          category.created_at ?? null,
+          category.created_at ?? null,
         ]
       );
     }
 
-    // User-created categories
-    for (const category of customCategories as any[]) {
+    // 2. Custom categories
+    for (const category of customCategories) {
       await db.runAsync(
         `INSERT INTO categories (
           id, user_id, category_name, category_icon,
-          category_color, source_pre_made_id,
-          origin, created_at, updated_at, sync_status
+          category_color, source_pre_made_id, origin,
+          created_at, updated_at, sync_status
         )
         VALUES (?, ?, ?, ?, ?, ?, 'custom', ?, ?, 'synced')
         ON CONFLICT(id) DO UPDATE SET
           category_name = excluded.category_name,
           category_icon = excluded.category_icon,
           category_color = excluded.category_color,
-          source_pre_made_id = excluded.source_pre_made_id
+          source_pre_made_id = excluded.source_pre_made_id,
+          updated_at = excluded.updated_at
         WHERE categories.sync_status = 'synced'`,
         [
           category.id,
-          category.user_id,
+          userId,
           category.category_name,
           category.category_icon,
           category.category_color,
-          category.source_pre_made_id,
-          category.created_at ?? now,
-          category.updated_at ?? now
+          category.source_pre_made_id ?? null,
+          category.created_at ?? null,
+          category.updated_at ?? null,
         ]
       );
     }
 
-    // Collection items
-    for (const item of collectionItems as any[]) {
+    // 3. Collection items
+    for (const item of collectionItems) {
       await db.runAsync(
         `INSERT INTO collection_items (
           id, user_id, collectionitem_name,
-          collectionitem_amount, category_id,
-          category_name, comments, collectionitem_icon,
-          collectionitem_color, created_at, updated_at,
-          sync_status
+          collectionitem_amount, category_id, category_name,
+          comments, collectionitem_icon, collectionitem_color,
+          created_at, updated_at, sync_status
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')
         ON CONFLICT(id) DO UPDATE SET
@@ -152,27 +153,27 @@ export async function migrateSupabaseData(userId: string) {
         WHERE collection_items.sync_status = 'synced'`,
         [
           item.id,
-          item.user_id,
+          userId,
           item.collectionitem_name,
-          item.collectionitem_amount,
-          item.category_id,
-          item.category_name,
-          item.comments,
-          item.collectionitem_icon,
-          item.collectionitem_color,
-          item.created_at ?? now,
-          item.updated_at ?? now
+          item.collectionitem_amount ?? 0,
+          item.category_id ?? null,
+          item.category_name ?? null,
+          item.comments ?? null,
+          item.collectionitem_icon ?? null,
+          item.collectionitem_color ?? null,
+          item.created_at ?? null,
+          item.updated_at ?? null,
         ]
       );
     }
 
-    // Wishlist items
-    for (const item of wishlistItems as any[]) {
+    // 4. Wishlist items
+    for (const item of wishlistItems) {
       await db.runAsync(
         `INSERT INTO wishlist_items (
-          id, user_id, wishlist_name,
-          wishlist_amount, status, acquired_at,
-          created_at, updated_at, sync_status
+          id, user_id, wishlist_name, wishlist_amount,
+          status, acquired_at, created_at, updated_at,
+          sync_status
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'synced')
         ON CONFLICT(id) DO UPDATE SET
@@ -184,41 +185,64 @@ export async function migrateSupabaseData(userId: string) {
         WHERE wishlist_items.sync_status = 'synced'`,
         [
           item.id,
-          item.user_id,
+          userId,
           item.wishlist_name,
-          item.wishlist_amount,
-          item.status,
-          item.acquired_at,
-          item.created_at ?? now,
-          item.updated_at ?? now
+          item.wishlist_amount ?? 0,
+          item.status ?? 'active',
+          item.acquired_at ?? null,
+          item.created_at ?? null,
+          item.updated_at ?? null,
         ]
       );
     }
 
-    // Mark initial migration complete
+    // 5. Mark migration complete only after all inserts succeed.
     await db.runAsync(
       `INSERT INTO sync_metadata (
-        user_id,
-        last_pull_at,
-        last_full_sync_at,
-        initial_migration_completed
+        user_id, initial_migration_completed, last_pull_at
       )
-      VALUES (?, ?, ?, 1)
+      VALUES (?, 1, ?)
       ON CONFLICT(user_id) DO UPDATE SET
-        last_pull_at = excluded.last_pull_at,
-        last_full_sync_at = excluded.last_full_sync_at,
-        initial_migration_completed = 1`,
-      [userId, now, now]
+        initial_migration_completed = 1,
+        last_pull_at = excluded.last_pull_at`,
+      [userId, new Date().toISOString()]
     );
   });
+}
 
-  return {
-    migrated: true,
-    counts: {
-      predefinedCategories: predefinedCategories.length,
-      customCategories: customCategories.length,
-      collectionItems: collectionItems.length,
-      wishlistItems: wishlistItems.length
-    }
-  };
+export async function checkLocalMigration(userId: string) {
+  const db = await dbPromise;
+
+  const categories = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) as count
+     FROM categories
+     WHERE user_id = ? OR user_id IS NULL`,
+    [userId]
+  );
+
+  const collections = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) as count
+     FROM collection_items
+     WHERE user_id = ?`,
+    [userId]
+  );
+
+  const wishlist = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) as count
+     FROM wishlist_items
+     WHERE user_id = ?`,
+    [userId]
+  );
+
+  const metadata = await db.getFirstAsync(
+    `SELECT * FROM sync_metadata WHERE user_id = ?`,
+    [userId]
+  );
+
+  console.log('migration check:',{
+    categories: categories?.count,
+    collectionItems: collections?.count,
+    wishlistItems: wishlist?.count,
+    metadata,
+  });
 }

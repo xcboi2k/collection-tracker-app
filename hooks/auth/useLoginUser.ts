@@ -6,7 +6,7 @@ import { supabase } from '@/utils/supabase'
 import { cleanAuthError } from '@/utils/errors/cleanError'
 import UserStore from '@/stores/UserStore'
 import { saveLocalUser } from '@/backend/services/localUserService'
-import { migrateSupabaseData } from '@/backend/services/supabaseMigrationService'
+import { checkLocalMigration, migrateSupabaseData } from '@/backend/services/supabaseMigrationService'
 
 export default function useLoginUser() {
     const startLoading = LoaderStore((state) => state.startLoading)
@@ -16,6 +16,7 @@ export default function useLoginUser() {
     const setUser = UserStore((state) => state.setUser)
 
     const loginUser = async (values, { resetForm }) => {
+        console.log(values)
         startLoading()
         try {
             const { data, error } = await supabase.auth.signInWithPassword({
@@ -42,9 +43,14 @@ export default function useLoginUser() {
             
                 // 2. Migrate existing Supabase data
                 await migrateSupabaseData(data.user.id);
+                await checkLocalMigration(data.user.id);
             
                 // 3. Update authentication state
-                setUser(data.user.user_metadata);
+                setUser({
+                    id: data.user.id,
+                    email: data.user.email,
+                    ...data.user.user_metadata,
+                });
                 setLoggedIn();
             
                 // 4. Show success
@@ -53,6 +59,7 @@ export default function useLoginUser() {
                     'Success',
                     'Successfully logged in'
                 );
+                stopLoading()
             }
         } catch (error) {
             //setting state of user feedback stores to initialize user feedback components
