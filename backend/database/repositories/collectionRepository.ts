@@ -17,6 +17,11 @@ export interface CollectionItem {
   updated_at: string | null;
 }
 
+export interface LocalCollectionItem extends CollectionItem {
+  deleted_at: string | null;
+  sync_status: 'pending' | 'synced' | 'error';
+}
+
 export type CreateCollectionInput = Pick<
   CollectionItem,
   'collectionitem_name'
@@ -169,16 +174,35 @@ export async function updateCollection(
     }
 
     const record = await db.getFirstAsync<CollectionItem>(
-      `SELECT * FROM collection_items WHERE id = ? AND user_id = ?`,
+      `SELECT * FROM collection_items
+       WHERE id = ?
+         AND user_id = ?
+         AND deleted_at IS NULL`,
       [itemId, userId]
     );
-
+    
+    if (!record) {
+        throw new Error('Updated collection item could not be retrieved.');
+    }
+    
     await queueLocalMutation(
-      userId,
-      'collection_items',
-      itemId,
-      'UPDATE',
-      { ...record, updated_at: now }
+        userId,
+        'collection_items',
+        itemId,
+        'UPDATE',
+        {
+            id: record.id,
+            user_id: record.user_id,
+            collectionitem_name: record.collectionitem_name,
+            collectionitem_amount: record.collectionitem_amount,
+            category_id: record.category_id,
+            category_name: record.category_name,
+            comments: record.comments,
+            collectionitem_icon: record.collectionitem_icon,
+            collectionitem_color: record.collectionitem_color,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+        }
     );
   });
 }

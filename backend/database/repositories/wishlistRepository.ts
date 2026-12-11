@@ -3,21 +3,28 @@ import * as Crypto from 'expo-crypto';
 import { dbPromise } from '..';
 import { queueLocalMutation } from '../helpers/localMutation';
 
+export type WishlistStatus = 'active' | 'acquired';
+
 export interface WishlistItem {
   id: string;
   user_id: string;
   wishlist_name: string;
   wishlist_amount: number;
-  status: string;
+  status: WishlistStatus;
   acquired_at: string | null;
   created_at: string | null;
   updated_at: string | null;
 }
 
+export interface LocalWishlistItem extends WishlistItem {
+  deleted_at: string | null;
+  sync_status: 'pending' | 'synced' | 'error';
+}
+
 export type CreateWishlistInput = {
   wishlist_name: string;
   wishlist_amount?: number;
-  status?: string;
+  status?: WishlistStatus;
   acquired_at?: string | null;
 };
 
@@ -148,16 +155,32 @@ export async function updateWishlistItem(
     }
 
     const record = await db.getFirstAsync<WishlistItem>(
-      `SELECT * FROM wishlist_items WHERE id = ? AND user_id = ?`,
+      `SELECT * FROM wishlist_items
+       WHERE id = ?
+         AND user_id = ?
+         AND deleted_at IS NULL`,
       [itemId, userId]
     );
-
+    
+    if (!record) {
+        throw new Error('Updated wishlist item could not be retrieved.');
+    }
+    
     await queueLocalMutation(
-      userId,
-      'wishlist_items',
-      itemId,
-      'UPDATE',
-      { ...record, updated_at: now }
+        userId,
+        'wishlist_items',
+        itemId,
+        'UPDATE',
+        {
+            id: record.id,
+            user_id: record.user_id,
+            wishlist_name: record.wishlist_name,
+            wishlist_amount: record.wishlist_amount,
+            status: record.status,
+            acquired_at: record.acquired_at,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+        }
     );
   });
 }

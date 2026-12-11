@@ -15,6 +15,11 @@ export interface Category {
   updated_at: string | null;
 }
 
+export interface LocalCategory extends Category {
+  deleted_at: string | null;
+  sync_status: 'pending' | 'synced' | 'error';
+}
+
 export interface CreateCategoryInput {
   category_name: string;
   category_icon: string;
@@ -144,16 +149,32 @@ export async function updateCategory(
     }
 
     const record = await db.getFirstAsync<Category>(
-      `SELECT * FROM categories WHERE id = ? AND user_id = ?`,
+      `SELECT * FROM categories
+       WHERE id = ?
+         AND user_id = ?
+         AND deleted_at IS NULL`,
       [categoryId, userId]
     );
-
+    
+    if (!record) {
+        throw new Error('Updated category could not be retrieved.');
+    }
+    
     await queueLocalMutation(
-      userId,
-      'categories',
-      categoryId,
-      'UPDATE',
-      { ...record, updated_at: now }
+        userId,
+        'categories',
+        categoryId,
+        'UPDATE',
+        {
+            id: record.id,
+            user_id: record.user_id,
+            category_name: record.category_name,
+            category_icon: record.category_icon,
+            category_color: record.category_color,
+            source_pre_made_id: record.source_pre_made_id,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+        }
     );
   });
 }
