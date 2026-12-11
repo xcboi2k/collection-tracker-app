@@ -43,7 +43,7 @@ export type UpdateCollectionInput =
 export async function getCollections(userId: string) {
   const db = await dbPromise;
 
-  return db.getAllAsync<CollectionItem>(
+  return db.getAllAsync<LocalCollectionItem>(
     `SELECT *
      FROM collection_items
      WHERE user_id = ?
@@ -59,7 +59,7 @@ export async function getCollectionById(
 ) {
   const db = await dbPromise;
 
-  return db.getFirstAsync<CollectionItem>(
+  return db.getFirstAsync<LocalCollectionItem>(
     `SELECT *
      FROM collection_items
      WHERE id = ?
@@ -94,10 +94,18 @@ export async function createCollection(
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `INSERT INTO collection_items (
-        id, user_id, collectionitem_name, collectionitem_amount,
-        category_id, category_name, comments,
-        collectionitem_icon, collectionitem_color,
-        created_at, updated_at, sync_status
+        id,
+        user_id,
+        collectionitem_name,
+        collectionitem_amount,
+        category_id,
+        category_name,
+        comments,
+        collectionitem_icon,
+        collectionitem_color,
+        created_at,
+        updated_at,
+        sync_status
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
       [
@@ -173,36 +181,41 @@ export async function updateCollection(
       throw new Error('Collection item not found.');
     }
 
-    const record = await db.getFirstAsync<CollectionItem>(
-      `SELECT * FROM collection_items
-       WHERE id = ?
-         AND user_id = ?
-         AND deleted_at IS NULL`,
-      [itemId, userId]
-    );
-    
+    const record =
+      await db.getFirstAsync<LocalCollectionItem>(
+        `SELECT *
+         FROM collection_items
+         WHERE id = ?
+           AND user_id = ?
+           AND deleted_at IS NULL`,
+        [itemId, userId]
+      );
+
     if (!record) {
-        throw new Error('Updated collection item could not be retrieved.');
+      throw new Error(
+        'Updated collection item could not be retrieved.'
+      );
     }
-    
+
+    // Explicit Supabase-compatible payload.
     await queueLocalMutation(
-        userId,
-        'collection_items',
-        itemId,
-        'UPDATE',
-        {
-            id: record.id,
-            user_id: record.user_id,
-            collectionitem_name: record.collectionitem_name,
-            collectionitem_amount: record.collectionitem_amount,
-            category_id: record.category_id,
-            category_name: record.category_name,
-            comments: record.comments,
-            collectionitem_icon: record.collectionitem_icon,
-            collectionitem_color: record.collectionitem_color,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-        }
+      userId,
+      'collection_items',
+      itemId,
+      'UPDATE',
+      {
+        id: record.id,
+        user_id: record.user_id,
+        collectionitem_name: record.collectionitem_name,
+        collectionitem_amount: record.collectionitem_amount,
+        category_id: record.category_id,
+        category_name: record.category_name,
+        comments: record.comments,
+        collectionitem_icon: record.collectionitem_icon,
+        collectionitem_color: record.collectionitem_color,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+      }
     );
   });
 }

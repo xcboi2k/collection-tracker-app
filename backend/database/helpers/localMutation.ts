@@ -9,32 +9,54 @@ export type SyncTable =
     | 'collection_items'
     | 'wishlist_items';
 
-interface PendingMutation {
+interface ExistingMutation {
     id: string;
     operation: SyncOperation;
-    payload: string | null;
 }
 
+type ResolvedOperation = SyncOperation | null;
+
+/**
+ * Resolve consecutive mutations.
+ *
+ * null means the record does not need to be synchronized.
+ */
 function resolveOperation(
     previous: SyncOperation,
     next: SyncOperation
-): SyncOperation {
-    // A deleted record stays deleted unless it is explicitly recreated.
+): ResolvedOperation {
+    // An unsynced INSERT followed by DELETE cancels out.
+    if (previous === 'INSERT' && next === 'DELETE') {
+        return null;
+    }
+
+    // A deleted record explicitly recreated with the same ID.
+    if (previous === 'DELETE' && next === 'INSERT') {
+        return 'INSERT';
+    }
+
+    // A deleted record remains deleted after an UPDATE.
     if (previous === 'DELETE') {
-        return next === 'INSERT' ? 'INSERT' : 'DELETE';
+        return 'DELETE';
     }
 
-    // An unsynced insert followed by an update remains an insert.
+    // An unsynced INSERT followed by UPDATE remains INSERT.
     if (previous === 'INSERT') {
-        return next === 'DELETE' ? 'DELETE' : 'INSERT';
+        return 'INSERT';
     }
 
-    // An update followed by a delete becomes a delete.
-    if (previous === 'UPDATE') {
-        return next === 'DELETE' ? 'DELETE' : 'UPDATE';
+    // UPDATE followed by DELETE becomes DELETE.
+    if (next === 'DELETE') {
+        return 'DELETE';
     }
 
-    return next;
+    // A new INSERT after an UPDATE becomes INSERT/upsert.
+    if (next === 'INSERT') {
+        return 'INSERT';
+    }
+
+    // UPDATE followed by UPDATE remains UPDATE.
+    return 'UPDATE';
 }
 
 export async function queueLocalMutation(
@@ -43,25 +65,42 @@ export async function queueLocalMutation(
     recordId: string,
     operation: SyncOperation,
     payload: Record<string, unknown>
-) {
+): Promise<void> {
     const db = await dbPromise;
     const now = new Date().toISOString();
 
+    // Validate that the payload belongs to this mutation.
+    if (
+        payload.id !== recordId ||
+        payload.user_id !== userId
+    ) {
+        throw new Error(
+            'Sync payload ID or user ID does not match the mutation.'
+        );
+    }
+
     const serializedPayload = JSON.stringify(payload);
 
-    // Find existing pending operations for this record.
-    const pendingMutations = await db.getAllAsync<PendingMutation>(
-        `SELECT id, operation, payload
-         FROM sync_queue
-         WHERE user_id = ?
-           AND table_name = ?
-           AND record_id = ?
-           AND status = 'pending'
-         ORDER BY created_at ASC`,
-        [userId, tableName, recordId]
-    );
+    /*
+     * Only pending/error operations can be coalesced.
+     *
+     * Processing operations must remain untouched because
+     * they may already be uploading to Supabase.
+     */
+    const existingMutations =
+        await db.getAllAsync<ExistingMutation>(
+            `SELECT id, operation
+             FROM sync_queue
+             WHERE user_id = ?
+               AND table_name = ?
+               AND record_id = ?
+               AND status IN ('pending', 'error')
+             ORDER BY created_at ASC, rowid ASC`,
+            [userId, tableName, recordId]
+        );
 
-    if (pendingMutations.length === 0) {
+    // No existing operations to combine.
+    if (existingMutations.length === 0) {
         await db.runAsync(
             `INSERT INTO sync_queue (
                 id,
@@ -91,53 +130,88 @@ export async function queueLocalMutation(
         return;
     }
 
-    // Combine existing pending operations with the latest operation.
-    let resolvedOperation = pendingMutations[0].operation;
+    // Resolve all previous operations with the latest mutation.
+    let resolvedOperation: ResolvedOperation =
+        existingMutations[0].operation;
 
-    for (let i = 1; i < pendingMutations.length; i++) {
+    for (let i = 1; i < existingMutations.length; i++) {
+        if (resolvedOperation === null) break;
+
         resolvedOperation = resolveOperation(
             resolvedOperation,
-            pendingMutations[i].operation
+            existingMutations[i].operation
         );
     }
 
-    resolvedOperation = resolveOperation(
-        resolvedOperation,
-        operation
-    );
+    if (resolvedOperation !== null) {
+        resolvedOperation = resolveOperation(
+            resolvedOperation,
+            operation
+        );
+    }
 
-    const primaryQueueId = pendingMutations[0].id;
+    const primaryQueueId = existingMutations[0].id;
 
-    // Keep the earliest queue entry and update it.
+    if (resolvedOperation === null) {
+        // INSERT + DELETE: nothing needs to reach Supabase.
+        await db.runAsync(
+            `DELETE FROM sync_queue
+             WHERE user_id = ?
+               AND table_name = ?
+               AND record_id = ?
+               AND status IN ('pending', 'error')`,
+            [userId, tableName, recordId]
+        );
+
+        // The local tombstone represents an already-synced absence.
+        await db.runAsync(
+            `UPDATE ${tableName}
+             SET sync_status = 'synced'
+             WHERE id = ?
+               AND user_id = ?
+               AND deleted_at IS NOT NULL`,
+            [recordId, userId]
+        );
+
+        return;
+    }
+
+    // Keep the earliest queue entry and replace its operation/payload.
     await db.runAsync(
         `UPDATE sync_queue
          SET operation = ?,
              payload = ?,
              status = 'pending',
+             retry_count = 0,
              last_error = NULL,
              updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ?
+           AND user_id = ?`,
         [
             resolvedOperation,
             serializedPayload,
             now,
             primaryQueueId,
+            userId,
         ]
     );
 
-    // Remove duplicate pending entries.
-    if (pendingMutations.length > 1) {
-        const duplicateIds = pendingMutations
+    // Remove duplicate pending/error entries.
+    if (existingMutations.length > 1) {
+        const duplicateIds = existingMutations
             .slice(1)
             .map((item) => item.id);
 
-        const placeholders = duplicateIds.map(() => '?').join(', ');
+        const placeholders = duplicateIds
+            .map(() => '?')
+            .join(', ');
 
         await db.runAsync(
             `DELETE FROM sync_queue
              WHERE id IN (${placeholders})
-               AND status = 'pending'`,
-            duplicateIds
+               AND user_id = ?
+               AND status IN ('pending', 'error')`,
+            [...duplicateIds, userId]
         );
     }
 }

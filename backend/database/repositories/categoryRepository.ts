@@ -32,7 +32,7 @@ export type UpdateCategoryInput = Partial<CreateCategoryInput>;
 export async function getCategories(userId: string) {
   const db = await dbPromise;
 
-  return db.getAllAsync<Category>(
+  return db.getAllAsync<LocalCategory>(
     `SELECT *
      FROM categories
      WHERE deleted_at IS NULL
@@ -48,7 +48,7 @@ export async function getCategoryById(
 ) {
   const db = await dbPromise;
 
-  return db.getFirstAsync<Category>(
+  return db.getFirstAsync<LocalCategory>(
     `SELECT *
      FROM categories
      WHERE id = ?
@@ -66,21 +66,39 @@ export async function createCategory(
   const id = Crypto.randomUUID();
   const now = new Date().toISOString();
 
+  const payload = {
+    id,
+    user_id: userId,
+    category_name: input.category_name,
+    category_icon: input.category_icon,
+    category_color: input.category_color,
+    source_pre_made_id: input.source_pre_made_id ?? null,
+    created_at: now,
+    updated_at: now,
+  };
+
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `INSERT INTO categories (
-        id, user_id, category_name, category_icon,
-        category_color, source_pre_made_id, origin,
-        created_at, updated_at, sync_status
+        id,
+        user_id,
+        category_name,
+        category_icon,
+        category_color,
+        source_pre_made_id,
+        origin,
+        created_at,
+        updated_at,
+        sync_status
       )
       VALUES (?, ?, ?, ?, ?, ?, 'custom', ?, ?, 'pending')`,
       [
         id,
         userId,
-        input.category_name,
-        input.category_icon,
-        input.category_color,
-        input.source_pre_made_id ?? null,
+        payload.category_name,
+        payload.category_icon,
+        payload.category_color,
+        payload.source_pre_made_id,
         now,
         now,
       ]
@@ -91,13 +109,7 @@ export async function createCategory(
       'categories',
       id,
       'INSERT',
-      {
-        id,
-        user_id: userId,
-        ...input,
-        created_at: now,
-        updated_at: now,
-      }
+      payload
     );
   });
 
@@ -148,33 +160,38 @@ export async function updateCategory(
       throw new Error('Custom category not found.');
     }
 
-    const record = await db.getFirstAsync<Category>(
-      `SELECT * FROM categories
+    const record = await db.getFirstAsync<LocalCategory>(
+      `SELECT *
+       FROM categories
        WHERE id = ?
          AND user_id = ?
+         AND origin = 'custom'
          AND deleted_at IS NULL`,
       [categoryId, userId]
     );
-    
+
     if (!record) {
-        throw new Error('Updated category could not be retrieved.');
+      throw new Error(
+        'Updated category could not be retrieved.'
+      );
     }
-    
+
+    // Explicit Supabase-compatible payload.
     await queueLocalMutation(
-        userId,
-        'categories',
-        categoryId,
-        'UPDATE',
-        {
-            id: record.id,
-            user_id: record.user_id,
-            category_name: record.category_name,
-            category_icon: record.category_icon,
-            category_color: record.category_color,
-            source_pre_made_id: record.source_pre_made_id,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-        }
+      userId,
+      'categories',
+      categoryId,
+      'UPDATE',
+      {
+        id: record.id,
+        user_id: record.user_id,
+        category_name: record.category_name,
+        category_icon: record.category_icon,
+        category_color: record.category_color,
+        source_pre_made_id: record.source_pre_made_id,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+      }
     );
   });
 }

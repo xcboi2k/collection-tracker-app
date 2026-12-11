@@ -110,7 +110,10 @@ export const INITIAL_SCHEMA = `
     ON wishlist_items(user_id);
 
   CREATE INDEX IF NOT EXISTS idx_sync_queue_status
-    ON sync_queue(user_id, status, created_at);
+  ON sync_queue(user_id, status, created_at);
+
+  CREATE INDEX IF NOT EXISTS idx_sync_queue_record
+  ON sync_queue(user_id, table_name, record_id);
 
   CREATE INDEX IF NOT EXISTS idx_collection_updated
     ON collection_items(user_id, updated_at);

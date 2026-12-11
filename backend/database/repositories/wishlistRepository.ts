@@ -34,7 +34,7 @@ export type UpdateWishlistInput =
 export async function getWishlistItems(userId: string) {
   const db = await dbPromise;
 
-  return db.getAllAsync<WishlistItem>(
+  return db.getAllAsync<LocalWishlistItem>(
     `SELECT *
      FROM wishlist_items
      WHERE user_id = ?
@@ -50,7 +50,7 @@ export async function getWishlistItemById(
 ) {
   const db = await dbPromise;
 
-  return db.getFirstAsync<WishlistItem>(
+  return db.getFirstAsync<LocalWishlistItem>(
     `SELECT *
      FROM wishlist_items
      WHERE id = ?
@@ -82,8 +82,14 @@ export async function createWishlistItem(
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `INSERT INTO wishlist_items (
-        id, user_id, wishlist_name, wishlist_amount,
-        status, acquired_at, created_at, updated_at,
+        id,
+        user_id,
+        wishlist_name,
+        wishlist_amount,
+        status,
+        acquired_at,
+        created_at,
+        updated_at,
         sync_status
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
@@ -154,33 +160,38 @@ export async function updateWishlistItem(
       throw new Error('Wishlist item not found.');
     }
 
-    const record = await db.getFirstAsync<WishlistItem>(
-      `SELECT * FROM wishlist_items
-       WHERE id = ?
-         AND user_id = ?
-         AND deleted_at IS NULL`,
-      [itemId, userId]
-    );
-    
+    const record =
+      await db.getFirstAsync<LocalWishlistItem>(
+        `SELECT *
+         FROM wishlist_items
+         WHERE id = ?
+           AND user_id = ?
+           AND deleted_at IS NULL`,
+        [itemId, userId]
+      );
+
     if (!record) {
-        throw new Error('Updated wishlist item could not be retrieved.');
+      throw new Error(
+        'Updated wishlist item could not be retrieved.'
+      );
     }
-    
+
+    // Explicit Supabase-compatible payload.
     await queueLocalMutation(
-        userId,
-        'wishlist_items',
-        itemId,
-        'UPDATE',
-        {
-            id: record.id,
-            user_id: record.user_id,
-            wishlist_name: record.wishlist_name,
-            wishlist_amount: record.wishlist_amount,
-            status: record.status,
-            acquired_at: record.acquired_at,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-        }
+      userId,
+      'wishlist_items',
+      itemId,
+      'UPDATE',
+      {
+        id: record.id,
+        user_id: record.user_id,
+        wishlist_name: record.wishlist_name,
+        wishlist_amount: record.wishlist_amount,
+        status: record.status,
+        acquired_at: record.acquired_at,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+      }
     );
   });
 }
