@@ -30,6 +30,27 @@ function getRawDb(): SqlJsDatabase {
   return rawDb;
 }
 
+function validateParams(
+  method: string,
+  sql: string,
+  params: TestParams
+) {
+  const undefinedIndexes = params
+    .map((value, index) => value === undefined ? index : -1)
+    .filter(index => index !== -1);
+
+  if (undefinedIndexes.length > 0) {
+    throw new Error(
+      [
+        `Undefined SQL parameter detected in ${method}.`,
+        `Indexes: ${undefinedIndexes.join(', ')}`,
+        `SQL: ${sql}`,
+        `Params: ${JSON.stringify(params)}`,
+      ].join('\n')
+    );
+  }
+}
+
 const adapter = {
   async execAsync(sql: string): Promise<void> {
     getRawDb().run(sql);
@@ -42,6 +63,7 @@ const adapter = {
     changes: number;
     lastInsertRowId: number;
   }> {
+    validateParams('runAsync', sql, params);
     const db = getRawDb();
     const statement = db.prepare(sql);
 
@@ -71,6 +93,8 @@ const adapter = {
     sql: string,
     params: TestParams = []
   ): Promise<T | null> {
+    validateParams('getFirstAsync', sql, params);
+
     const db = getRawDb();
     const statement = db.prepare(sql);
 
@@ -91,6 +115,7 @@ const adapter = {
     sql: string,
     params: TestParams = []
   ): Promise<T[]> {
+    validateParams('getAllSync', sql, params);
     const db = getRawDb();
     const statement = db.prepare(sql);
     const rows: T[] = [];
